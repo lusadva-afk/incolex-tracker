@@ -15,7 +15,7 @@ app = Flask(__name__)
 BOT_TOKEN = os.environ["BOT_TOKEN"]
 CHAT_ID = os.environ["CHAT_ID"]
 DATABASE = os.environ.get("DATABASE_PATH", "/tmp/visits.db")
-DESTINATION = "https://t.me/incolex"
+DESTINATION = "https://t.me/inthecrematorium"
 
 
 def notify(message):
