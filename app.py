@@ -1,9 +1,14 @@
+
 import os
 import sqlite3
+import json
+import hmac
+import hashlib
+from urllib.parse import parse_qsl
 from datetime import datetime, timezone
 
 import requests
-from flask import Flask, redirect, jsonify
+from flask import Flask, redirect, jsonify, request, Response
 
 app = Flask(__name__)
 
@@ -13,7 +18,7 @@ DATABASE = os.environ.get("DATABASE_PATH", "/tmp/visits.db")
 DESTINATION = "https://t.me/incolex"
 
 
-def notify(message: str) -> None:
+def notify(message):
     url = f"https://api.telegram.org/bot{BOT_TOKEN}/sendMessage"
     response = requests.post(
         url,
@@ -23,39 +28,167 @@ def notify(message: str) -> None:
     response.raise_for_status()
 
 
-def init_db() -> None:
-    with sqlite3.connect(DATABASE) as db:
-        db.execute(
-            """
-            CREATE TABLE IF NOT EXISTS visits (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                visited_at TEXT NOT NULL
-            )
-            """
+def verify_telegram_data(init_data):
+    try:
+        values = dict(parse_qsl(init_data, keep_blank_values=True))
+        received_hash = values.pop("hash", None)
+
+        if not received_hash:
+            return None
+
+        data_check_string = "\n".join(
+            f"{key}={value}" for key, value in sorted(values.items())
         )
+
+        secret_key = hmac.new(
+            b"WebAppData",
+            BOT_TOKEN.encode(),
+            hashlib.sha256,
+        ).digest()
+
+        calculated_hash = hmac.new(
+            secret_key,
+            data_check_string.encode(),
+            hashlib.sha256,
+        ).hexdigest()
+
+        if not hmac.compare_digest(calculated_hash, received_hash):
+            return None
+
+        user = json.loads(values.get("user", "{}"))
+        if not user.get("id"):
+            return None
+
+        return user
+
+    except (ValueError, TypeError, json.JSONDecodeError):
+        return None
 
 
 @app.get("/")
-def track():
-    visited_at = datetime.now(timezone.utc).astimezone().strftime("%d.%m.%Y %H:%M:%S %Z")
+def home():
+    page = """
+    <!DOCTYPE html>
+    <html lang="ru">
+    <head>
+      <meta charset="UTF-8">
+      <meta name="viewport" content="width=device-width, initial-scale=1">
+      <script src="https://telegram.org/js/telegram-web-app.js"></script>
+      <title>Переход в Telegram</title>
+      <style>
+        body {
+          font-family: Arial, sans-serif;
+          text-align: center;
+          padding: 35px 20px;
+          background: #f3f5f7;
+          color: #222;
+        }
+        button {
+          padding: 14px 28px;
+          border: 0;
+          border-radius: 12px;
+          background: #2481cc;
+          color: white;
+          font-size: 17px;
+        }
+      </style>
+    </head>
+    <body>
+      <h2>Переход в Telegram</h2>
+      <p id="info">
+        При продолжении приложению будут переданы ваш Telegram ID,
+        имя и username, если он установлен.
+      </p>
+      <button id="continue">Продолжить</button>
+
+      <script>
+        const tg = window.Telegram.WebApp;
+        tg.ready();
+
+        const button = document.getElementById("continue");
+        const info = document.getElementById("info");
+
+        if (!tg.initData) {
+          info.textContent =
+            "Откройте эту ссылку внутри Telegram, чтобы продолжить.";
+          button.style.display = "none";
+        }
+
+        button.addEventListener("click", async () => {
+          button.disabled = true;
+          button.textContent = "Загрузка...";
+
+          try {
+            const response = await fetch("/visit", {
+              method: "POST",
+              headers: {"Content-Type": "application/json"},
+              body: JSON.stringify({initData: tg.initData})
+            });
+
+            if (!response.ok) {
+              throw new Error("Не удалось проверить данные Telegram");
+            }
+
+            window.location.href = "https://t.me/incolex";
+          } catch (error) {
+            info.textContent = error.message;
+            button.disabled = false;
+            button.textContent = "Попробовать ещё раз";
+          }
+        });
+      </script>
+    </body>
+    </html>
+    """
+    return Response(page, mimetype="text/html")
+
+
+@app.post("/visit")
+def visit():
+    data = request.get_json(silent=True) or {}
+    user = verify_telegram_data(data.get("initData", ""))
+
+    if not user:
+        return jsonify({"error": "Данные Telegram не прошли проверку"}), 403
+
+    visited_at = datetime.now(timezone.utc).astimezone().strftime(
+        "%d.%m.%Y %H:%M:%S %Z"
+    )
+
     with sqlite3.connect(DATABASE) as db:
         db.execute(
             "INSERT INTO visits (visited_at) VALUES (?)",
             (visited_at,),
         )
 
-    try:
-        notify(f"🔔 Переход по твоей ссылке!\n🕒 {visited_at}")
-    except requests.RequestException:
-        app.logger.exception("Не удалось отправить уведомление в Telegram")
+    username = (
+        "@" + user["username"]
+        if user.get("username")
+        else "не установлен"
+    )
 
-    return redirect(DESTINATION, code=302)
+    message = (
+        "🔔 Новый переход по ссылке!\n"
+        f"🕒 Время: {visited_at}\n"
+        f"🆔 Telegram ID: {user['id']}\n"
+        f"👤 Username: {username}\n"
+        f"Имя: {user.get('first_name', 'не указано')}"
+    )
+
+    try:
+        notify(message)
+    except requests.RequestException:
+        app.logger.exception("Ошибка отправки уведомления")
+
+    return jsonify({"status": "ok"})
 
 
 @app.get("/count")
 def count():
     with sqlite3.connect(DATABASE) as db:
-        total = db.execute("SELECT COUNT(*) FROM visits").fetchone()[0]
+        total = db.execute(
+            "SELECT COUNT(*) FROM visits"
+        ).fetchone()[0]
     return jsonify({"visits": total})
 
 
@@ -64,8 +197,19 @@ def health():
     return jsonify({"status": "ok"})
 
 
-init_db()
+with sqlite3.connect(DATABASE) as db:
+    db.execute("""
+        CREATE TABLE IF NOT EXISTS visits (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            visited_at TEXT NOT NULL
+        )
+    """)
+
 
 if __name__ == "__main__":
     from waitress import serve
-    serve(app, host="0.0.0.0", port=int(os.environ.get("PORT", "10000")))
+    serve(
+        app,
+        host="0.0.0.0",
+        port=int(os.environ.get("PORT", "10000"))
+    )
