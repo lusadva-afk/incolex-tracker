@@ -191,11 +191,15 @@ def home():
               );
             }
 
-            info.textContent = "Переходим в Telegram...";
+            info.textContent = "Открываем канал...";
 
             tg.openTelegramLink(
               "https://t.me/inthecrematorium"
             );
+
+            setTimeout(() => {
+              tg.close();
+            }, 500);
 
           } catch (error) {
             info.textContent = error.message;
