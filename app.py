@@ -98,7 +98,7 @@ def home():
       <p id="info">
         Нажмите кнопку ниже, чтобы перейти в Telegram-канал.
       </p>
-      <button id="continue">А ее нету</button>
+      <button id="continue">Продолжить</button>
 
       <script>
         const tg = window.Telegram.WebApp;
