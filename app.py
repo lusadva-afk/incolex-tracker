@@ -8,7 +8,7 @@ from urllib.parse import parse_qsl
 from datetime import datetime, timezone
 
 import requests
-from flask import Flask, redirect, jsonify, request, Response
+from flask import Flask, jsonify, request, Response
 
 app = Flask(__name__)
 
@@ -56,6 +56,7 @@ def verify_telegram_data(init_data):
             return None
 
         user = json.loads(values.get("user", "{}"))
+
         if not user.get("id"):
             return None
 
@@ -72,9 +73,11 @@ def home():
     <html lang="ru">
     <head>
       <meta charset="UTF-8">
-      <meta name="viewport" content="width=device-width, initial-scale=1">
+      <meta name="viewport"
+            content="width=device-width, initial-scale=1">
       <script src="https://telegram.org/js/telegram-web-app.js"></script>
       <title>Переход в Telegram</title>
+
       <style>
         body {
           font-family: Arial, sans-serif;
@@ -83,6 +86,7 @@ def home():
           background: #f3f5f7;
           color: #222;
         }
+
         button {
           padding: 14px 28px;
           border: 0;
@@ -90,14 +94,22 @@ def home():
           background: #2481cc;
           color: white;
           font-size: 17px;
+          cursor: pointer;
+        }
+
+        button:disabled {
+          opacity: 0.6;
         }
       </style>
     </head>
+
     <body>
       <h2>Переход в Telegram</h2>
+
       <p id="info">
-        Нажмите кнопку ниже, чтобы перейти в Telegram-канал.
+        Нажмите кнопку ниже, чтобы перейти в Telegram.
       </p>
+
       <button id="continue">Продолжить</button>
 
       <script>
@@ -113,22 +125,74 @@ def home():
           button.style.display = "none";
         }
 
+        const sleep = ms =>
+          new Promise(resolve => setTimeout(resolve, ms));
+
+        async function waitForServer() {
+          for (let attempt = 1; attempt <= 24; attempt++) {
+            info.textContent =
+              attempt === 1
+                ? "Подключаемся..."
+                : "Подождите, загружаем приложение...";
+
+            try {
+              const response = await fetch(
+                "/health?t=" + Date.now(),
+                { cache: "no-store" }
+              );
+
+              if (response.ok) {
+                const result = await response.json();
+
+                if (result.status === "ok") {
+                  return true;
+                }
+              }
+            } catch (error) {
+              // Сервер ещё запускается
+            }
+
+            await sleep(2500);
+          }
+
+          return false;
+        }
+
         button.addEventListener("click", async () => {
           button.disabled = true;
-          button.textContent = "Загрузка...";
+          button.textContent = "Подождите...";
 
           try {
+            info.textContent = "Проверяем соединение...";
+
+            const ready = await waitForServer();
+
+            if (!ready) {
+              throw new Error(
+                "Сервер пока не отвечает. Попробуйте ещё раз."
+              );
+            }
+
+            info.textContent = "Переходим в Telegram...";
+
             const response = await fetch("/visit", {
               method: "POST",
-              headers: {"Content-Type": "application/json"},
-              body: JSON.stringify({initData: tg.initData})
+              headers: {
+                "Content-Type": "application/json"
+              },
+              body: JSON.stringify({
+                initData: tg.initData
+              })
             });
 
             if (!response.ok) {
-              throw new Error("Не удалось проверить данные Telegram");
+              throw new Error(
+                "Не удалось проверить данные Telegram."
+              );
             }
 
             window.location.href = "https://t.me/incolex";
+
           } catch (error) {
             info.textContent = error.message;
             button.disabled = false;
@@ -139,16 +203,20 @@ def home():
     </body>
     </html>
     """
+
     return Response(page, mimetype="text/html")
 
 
 @app.post("/visit")
 def visit():
     data = request.get_json(silent=True) or {}
+
     user = verify_telegram_data(data.get("initData", ""))
 
     if not user:
-        return jsonify({"error": "Данные Telegram не прошли проверку"}), 403
+        return jsonify({
+            "error": "Данные Telegram не прошли проверку"
+        }), 403
 
     visited_at = datetime.now(timezone.utc).astimezone().strftime(
         "%d.%m.%Y %H:%M:%S %Z"
@@ -188,6 +256,7 @@ def count():
         total = db.execute(
             "SELECT COUNT(*) FROM visits"
         ).fetchone()[0]
+
     return jsonify({"visits": total})
 
 
@@ -207,6 +276,7 @@ with sqlite3.connect(DATABASE) as db:
 
 if __name__ == "__main__":
     from waitress import serve
+
     serve(
         app,
         host="0.0.0.0",
