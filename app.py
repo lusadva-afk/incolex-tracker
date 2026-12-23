@@ -107,7 +107,7 @@ def home():
       <h2>Переход в Telegram</h2>
 
       <p id="info">
-        Нажмите кнопку ниже, чтобы перейти в Telegram.
+        Нажмите кнопку ниже, чтобы перейти в Telegram-канал.
       </p>
 
       <button id="continue">Продолжить</button>
