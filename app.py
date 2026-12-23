@@ -96,10 +96,9 @@ def home():
     <body>
       <h2>Переход в Telegram</h2>
       <p id="info">
-        При продолжении приложению будут переданы ваш Telegram ID,
-        имя и username, если он установлен.
+        Нажмите кнопку ниже, чтобы перейти в Telegram-канал.
       </p>
-      <button id="continue">Продолжить</button>
+      <button id="continue">А ее нету</button>
 
       <script>
         const tg = window.Telegram.WebApp;
