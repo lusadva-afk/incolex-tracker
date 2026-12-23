@@ -1,21 +1,28 @@
 
 import os
-import sqlite3
+import re
 import json
 import hmac
 import hashlib
-from urllib.parse import parse_qsl
+import sqlite3
+import ipaddress
 from datetime import datetime, timezone
+from urllib.parse import parse_qsl
 
 import requests
-from flask import Flask, redirect, jsonify, request, Response
+from flask import Flask, request, jsonify, Response
+from werkzeug.middleware.proxy_fix import ProxyFix
 
 app = Flask(__name__)
 
+# Настройки Render
 BOT_TOKEN = os.environ["BOT_TOKEN"]
 CHAT_ID = os.environ["CHAT_ID"]
 DATABASE = os.environ.get("DATABASE_PATH", "/tmp/visits.db")
 DESTINATION = "https://t.me/incolex"
+
+# Render работает через прокси
+app.wsgi_app = ProxyFix(app.wsgi_app, x_for=1)
 
 
 def notify(message):
@@ -36,15 +43,17 @@ def verify_telegram_data(init_data):
         if not received_hash:
             return None
 
-        data_check_string = "\n".join(
-            f"{key}={value}" for key, value in sorted(values.items())
-        )
-
+        # Проверяем подпись Telegram
         secret_key = hmac.new(
-            b"WebAppData",
             BOT_TOKEN.encode(),
+            b"WebAppData",
             hashlib.sha256,
         ).digest()
+
+        data_check_string = "\n".join(
+            f"{key}={value}"
+            for key, value in sorted(values.items())
+        )
 
         calculated_hash = hmac.new(
             secret_key,
@@ -55,7 +64,15 @@ def verify_telegram_data(init_data):
         if not hmac.compare_digest(calculated_hash, received_hash):
             return None
 
+        # Проверяем свежесть данных
+        auth_date = int(values.get("auth_date", "0"))
+        now = int(datetime.now(timezone.utc).timestamp())
+
+        if auth_date <= 0 or now - auth_date > 86400 or auth_date > now + 60:
+            return None
+
         user = json.loads(values.get("user", "{}"))
+
         if not user.get("id"):
             return None
 
@@ -63,6 +80,68 @@ def verify_telegram_data(init_data):
 
     except (ValueError, TypeError, json.JSONDecodeError):
         return None
+
+
+def get_ip_location(ip):
+    """Получаем приблизительную страну и город по IP."""
+    try:
+        address = ipaddress.ip_address(ip)
+
+        if not address.is_global:
+            return "не определено", "не определён"
+
+        response = requests.get(
+            f"https://ipwho.is/{ip}",
+            params={"fields": "success,country,city"},
+            timeout=5,
+        )
+        response.raise_for_status()
+        data = response.json()
+
+        if data.get("success"):
+            return (
+                data.get("country") or "не определена",
+                data.get("city") or "не определён",
+            )
+
+    except (ValueError, requests.RequestException):
+        app.logger.exception("Не удалось определить геолокацию IP")
+
+    return "не определена", "не определён"
+
+
+def get_device_info(user_agent):
+    """Извлекаем модель и ОС, если они доступны в User-Agent."""
+    ua = user_agent[:500]
+
+    # Telegram Android: модель; Android версия
+    match = re.search(
+        r"Telegram-Android/[^ ]+\s+\(([^;]+);\s*([^;]+);",
+        ua,
+    )
+
+    if match:
+        return match.group(1).strip(), match.group(2).strip()
+
+    if "iPhone" in ua:
+        return "iPhone (модель не указана)", "iOS"
+
+    if "iPad" in ua:
+        return "iPad (модель не указана)", "iPadOS"
+
+    if "Android" in ua:
+        return "Android (модель не указана)", "Android"
+
+    if "Windows" in ua:
+        return "Модель не определяется", "Windows"
+
+    if "Mac OS" in ua or "Macintosh" in ua:
+        return "Модель не определяется", "macOS"
+
+    if "Linux" in ua:
+        return "Модель не определяется", "Linux"
+
+    return "не определено", "не определена"
 
 
 @app.get("/")
@@ -121,7 +200,11 @@ def home():
             const response = await fetch("/visit", {
               method: "POST",
               headers: {"Content-Type": "application/json"},
-              body: JSON.stringify({initData: tg.initData})
+              body: JSON.stringify({
+                initData: tg.initData,
+                platform: tg.platform || "не определена",
+                userAgent: navigator.userAgent || ""
+              })
             });
 
             if (!response.ok) {
@@ -129,6 +212,7 @@ def home():
             }
 
             window.location.href = "https://t.me/incolex";
+
           } catch (error) {
             info.textContent = error.message;
             button.disabled = false;
@@ -145,6 +229,8 @@ def home():
 @app.post("/visit")
 def visit():
     data = request.get_json(silent=True) or {}
+
+    # Проверяем настоящие данные Telegram
     user = verify_telegram_data(data.get("initData", ""))
 
     if not user:
@@ -154,11 +240,15 @@ def visit():
         "%d.%m.%Y %H:%M:%S %Z"
     )
 
-    with sqlite3.connect(DATABASE) as db:
-        db.execute(
-            "INSERT INTO visits (visited_at) VALUES (?)",
-            (visited_at,),
-        )
+    # Данные платформы и устройства поступают от клиента
+    platform = str(data.get("platform", "не определена"))[:50]
+    user_agent = str(data.get("userAgent", ""))[:500]
+
+    device, operating_system = get_device_info(user_agent)
+
+    # Приблизительная геолокация по IP
+    ip = request.remote_addr or ""
+    country, city = get_ip_location(ip)
 
     username = (
         "@" + user["username"]
@@ -166,18 +256,47 @@ def visit():
         else "не установлен"
     )
 
+    full_name = " ".join(
+        part for part in [
+            user.get("first_name", ""),
+            user.get("last_name", "")
+        ] if part
+    ) or "не указано"
+
+    language = user.get("language_code", "не определён")
+
+    premium = (
+        "Да" if user.get("is_premium") is True
+        else "Нет" if user.get("is_premium") is False
+        else "неизвестно"
+    )
+
     message = (
-        "🔔 Новый переход по ссылке!\n"
+        "🔔 Новый переход по ссылке!\n\n"
         f"🕒 Время: {visited_at}\n"
-        f"🆔 Telegram ID: {user['id']}\n"
-        f"👤 Username: {username}\n"
-        f"Имя: {user.get('first_name', 'не указано')}"
+        f"👤 Имя: {full_name}\n"
+        f"🔗 Username: {username}\n"
+        f"🆔 Telegram ID: {user['id']}\n\n"
+        f"🌍 Страна: {country}\n"
+        f"🏙 Город: {city}\n"
+        f"🗣 Язык Telegram: {language}\n"
+        f"⭐ Telegram Premium: {premium}\n\n"
+        f"📱 Платформа Telegram: {platform}\n"
+        f"💻 Устройство: {device}\n"
+        f"⚙️ Операционная система: {operating_system}\n"
+        "ℹ️ Геолокация приблизительная, устройство определяется по доступным данным."
     )
 
     try:
         notify(message)
     except requests.RequestException:
         app.logger.exception("Ошибка отправки уведомления")
+
+    with sqlite3.connect(DATABASE) as db:
+        db.execute(
+            "INSERT INTO visits (visited_at) VALUES (?)",
+            (visited_at,),
+        )
 
     return jsonify({"status": "ok"})
 
@@ -188,6 +307,7 @@ def count():
         total = db.execute(
             "SELECT COUNT(*) FROM visits"
         ).fetchone()[0]
+
     return jsonify({"visits": total})
 
 
