@@ -173,7 +173,7 @@ def home():
               );
             }
 
-            info.textContent = "Переходим в Telegram...";
+            info.textContent = "Проверяем данные Telegram...";
 
             const response = await fetch("/visit", {
               method: "POST",
@@ -191,7 +191,11 @@ def home():
               );
             }
 
-            window.location.href = "https://t.me/inthecrematorium";
+            info.textContent = "Переходим в Telegram...";
+
+            tg.openTelegramLink(
+              "https://t.me/inthecrematorium"
+            );
 
           } catch (error) {
             info.textContent = error.message;
