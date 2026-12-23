@@ -191,7 +191,7 @@ def home():
               );
             }
 
-            window.location.href = "https://t.me/incolex";
+            window.location.href = "https://t.me/inthecrematorium";
 
           } catch (error) {
             info.textContent = error.message;
