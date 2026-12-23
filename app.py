@@ -20,34 +20,24 @@ DESTINATION = "https://t.me/inthecrematorium"
 
 def notify(message):
     url = f"https://api.telegram.org/bot{BOT_TOKEN}/sendMessage"
-
     response = requests.post(
         url,
-        json={
-            "chat_id": CHAT_ID,
-            "text": message
-        },
+        json={"chat_id": CHAT_ID, "text": message},
         timeout=15,
     )
-
     response.raise_for_status()
 
 
 def verify_telegram_data(init_data):
     try:
-        values = dict(parse_qsl(
-            init_data,
-            keep_blank_values=True
-        ))
-
+        values = dict(parse_qsl(init_data, keep_blank_values=True))
         received_hash = values.pop("hash", None)
 
         if not received_hash:
             return None
 
         data_check_string = "\n".join(
-            f"{key}={value}"
-            for key, value in sorted(values.items())
+            f"{key}={value}" for key, value in sorted(values.items())
         )
 
         secret_key = hmac.new(
@@ -62,10 +52,7 @@ def verify_telegram_data(init_data):
             hashlib.sha256,
         ).hexdigest()
 
-        if not hmac.compare_digest(
-            calculated_hash,
-            received_hash
-        ):
+        if not hmac.compare_digest(calculated_hash, received_hash):
             return None
 
         user = json.loads(values.get("user", "{}"))
@@ -84,17 +71,11 @@ def home():
     page = """
     <!DOCTYPE html>
     <html lang="ru">
-
     <head>
       <meta charset="UTF-8">
-
-      <meta
-        name="viewport"
-        content="width=device-width, initial-scale=1"
-      >
-
+      <meta name="viewport"
+            content="width=device-width, initial-scale=1">
       <script src="https://telegram.org/js/telegram-web-app.js"></script>
-
       <title>Переход в Telegram</title>
 
       <style>
@@ -119,28 +100,20 @@ def home():
         button:disabled {
           opacity: 0.6;
         }
-
-        a {
-          color: #2481cc;
-        }
       </style>
     </head>
 
     <body>
-
       <h2>Переход в Telegram</h2>
 
       <p id="info">
         Нажмите кнопку ниже, чтобы перейти в Telegram-канал.
       </p>
 
-      <button id="continue">
-        Продолжить
-      </button>
+      <button id="continue">Продолжить</button>
 
       <script>
         const tg = window.Telegram.WebApp;
-
         tg.ready();
 
         const button = document.getElementById("continue");
@@ -149,17 +122,14 @@ def home():
         if (!tg.initData) {
           info.textContent =
             "Откройте эту ссылку внутри Telegram, чтобы продолжить.";
-
           button.style.display = "none";
         }
 
         const sleep = ms =>
           new Promise(resolve => setTimeout(resolve, ms));
 
-
         async function waitForServer() {
           for (let attempt = 1; attempt <= 24; attempt++) {
-
             info.textContent =
               attempt === 1
                 ? "Подключаемся..."
@@ -168,9 +138,7 @@ def home():
             try {
               const response = await fetch(
                 "/health?t=" + Date.now(),
-                {
-                  cache: "no-store"
-                }
+                { cache: "no-store" }
               );
 
               if (response.ok) {
@@ -180,7 +148,6 @@ def home():
                   return true;
                 }
               }
-
             } catch (error) {
               // Сервер ещё запускается
             }
@@ -191,14 +158,11 @@ def home():
           return false;
         }
 
-
         button.addEventListener("click", async () => {
-
           button.disabled = true;
           button.textContent = "Подождите...";
 
           try {
-
             info.textContent = "Проверяем соединение...";
 
             const ready = await waitForServer();
@@ -209,21 +173,17 @@ def home():
               );
             }
 
-
             info.textContent = "Проверяем данные Telegram...";
 
             const response = await fetch("/visit", {
               method: "POST",
-
               headers: {
                 "Content-Type": "application/json"
               },
-
               body: JSON.stringify({
                 initData: tg.initData
               })
             });
-
 
             if (!response.ok) {
               throw new Error(
@@ -231,27 +191,23 @@ def home():
               );
             }
 
-
             info.textContent = "Открываем канал...";
 
-            window.location.replace(
+            tg.openTelegramLink(
               "https://t.me/inthecrematorium"
             );
 
+            setTimeout(() => {
+              tg.close();
+            }, 500);
 
           } catch (error) {
-
             info.textContent = error.message;
-
             button.disabled = false;
             button.textContent = "Попробовать ещё раз";
-
           }
-
         });
-
       </script>
-
     </body>
     </html>
     """
@@ -261,25 +217,18 @@ def home():
 
 @app.post("/visit")
 def visit():
-
     data = request.get_json(silent=True) or {}
 
-    user = verify_telegram_data(
-        data.get("initData", "")
-    )
+    user = verify_telegram_data(data.get("initData", ""))
 
     if not user:
         return jsonify({
             "error": "Данные Telegram не прошли проверку"
         }), 403
 
-
-    visited_at = datetime.now(
-        timezone.utc
-    ).astimezone().strftime(
+    visited_at = datetime.now(timezone.utc).astimezone().strftime(
         "%d.%m.%Y %H:%M:%S %Z"
     )
-
 
     with sqlite3.connect(DATABASE) as db:
         db.execute(
@@ -287,13 +236,11 @@ def visit():
             (visited_at,),
         )
 
-
     username = (
         "@" + user["username"]
         if user.get("username")
         else "не установлен"
     )
-
 
     message = (
         "🔔 Новый переход по ссылке!\n"
@@ -303,40 +250,27 @@ def visit():
         f"Имя: {user.get('first_name', 'не указано')}"
     )
 
-
     try:
         notify(message)
-
     except requests.RequestException:
-        app.logger.exception(
-            "Ошибка отправки уведомления"
-        )
+        app.logger.exception("Ошибка отправки уведомления")
 
-
-    return jsonify({
-        "status": "ok"
-    })
+    return jsonify({"status": "ok"})
 
 
 @app.get("/count")
 def count():
-
     with sqlite3.connect(DATABASE) as db:
         total = db.execute(
             "SELECT COUNT(*) FROM visits"
         ).fetchone()[0]
 
-    return jsonify({
-        "visits": total
-    })
+    return jsonify({"visits": total})
 
 
 @app.get("/health")
 def health():
-
-    return jsonify({
-        "status": "ok"
-    })
+    return jsonify({"status": "ok"})
 
 
 with sqlite3.connect(DATABASE) as db:
@@ -349,7 +283,6 @@ with sqlite3.connect(DATABASE) as db:
 
 
 if __name__ == "__main__":
-
     from waitress import serve
 
     serve(
